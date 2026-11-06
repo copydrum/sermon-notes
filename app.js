@@ -1,0 +1,769 @@
+import * as db from "./db.js";
+import * as G from "./gemini.js";
+import { mdToHtml, mdToText } from "./md.js";
+import { Recorder } from "./recorder.js";
+import * as T from "./transcriber.js";
+
+const $ = (id) => document.getElementById(id);
+const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
+
+let note = null; // 열려 있는 노트
+let tab = "memo";
+let recNoteId = null;
+let busyTidy = false;
+let busyReflect = false;
+
+// ---------- 공통 ----------
+let toastTimer = null;
+function toast(msg, ms = 3500) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dateLabel(s) {
+  const d = new Date(`${s}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? s : `${s} (${WEEK[d.getDay()]})`;
+}
+
+function clock(ts) {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function mmss(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const ms = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  return h ? `${h}:${ms}` : ms;
+}
+
+function kindName(k) {
+  return k === "study" ? "성경공부" : "주일 설교";
+}
+
+const saveTimers = new Map();
+function saveSoon(n = note) {
+  if (!n) return;
+  clearTimeout(saveTimers.get(n.id));
+  saveTimers.set(n.id, setTimeout(() => { saveTimers.delete(n.id); db.saveNote(n); }, 400));
+}
+
+function saveNow() {
+  for (const [id, t] of saveTimers) {
+    clearTimeout(t);
+    db.getNote(id).then((n) => n && db.saveNote(n));
+  }
+  saveTimers.clear();
+}
+
+function setBusy(btn, on, label) {
+  btn.disabled = on;
+  btn.classList.toggle("busy", on);
+  if (label) btn.textContent = label;
+}
+
+// ---------- 화면 전환 ----------
+function route() {
+  const m = location.hash.match(/^#\/note\/(.+)$/);
+  if (m) openNote(decodeURIComponent(m[1]));
+  else showList();
+}
+
+async function showList() {
+  saveNow();
+  note = null;
+  $("noteView").hidden = true;
+  $("listView").hidden = false;
+  $("noteMenu").hidden = true;
+  $("keyNotice").hidden = !!G.settings.key;
+  renderRecBanner();
+  await renderList();
+}
+
+async function renderList() {
+  const q = $("search").value.trim().toLowerCase();
+  const notes = (await db.allNotes())
+    .filter((n) => !q || [n.title, n.passage, n.preacher, n.memo, n.organized, n.reflection, T.transcriptOf(n)]
+      .some((v) => (v || "").toLowerCase().includes(q)))
+    .sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt);
+  const ul = $("noteList");
+  ul.innerHTML = "";
+  for (const n of notes) {
+    const li = document.createElement("li");
+    const top = document.createElement("div");
+    top.className = "n-top";
+    const kind = document.createElement("span");
+    kind.className = `kind ${n.kind === "study" ? "study" : ""}`;
+    kind.textContent = kindName(n.kind);
+    const date = document.createElement("span");
+    date.textContent = dateLabel(n.date);
+    top.append(kind, date);
+    if (n.id === recNoteId) {
+      const r = document.createElement("span");
+      r.className = "danger";
+      r.textContent = "● 녹음 중";
+      top.append(r);
+    }
+    const title = document.createElement("div");
+    title.className = "n-title";
+    title.textContent = n.title || "(제목 없음)";
+    const sub = document.createElement("div");
+    sub.className = "n-sub";
+    const bits = [n.passage, n.preacher].filter(Boolean);
+    const state = n.reflection ? "느낀점 완료" : n.organized ? "정리됨" : "";
+    if (state) bits.push(state);
+    sub.textContent = bits.join(" · ");
+    li.append(top, title, sub);
+    li.onclick = () => { location.hash = `#/note/${encodeURIComponent(n.id)}`; };
+    ul.append(li);
+  }
+  $("emptyList").hidden = notes.length > 0 || !!q;
+}
+
+function renderRecBanner() {
+  const b = $("recBannerList");
+  b.hidden = !recorder.active;
+  if (recorder.active) b.querySelector(".rec-text").textContent = `녹음 중 ${mmss(recorder.elapsed)}`;
+}
+
+async function newNote(kind) {
+  const n = {
+    id: db.newId(),
+    createdAt: Date.now(),
+    date: today(),
+    kind,
+    title: "",
+    passage: "",
+    preacher: "",
+    memo: "",
+    segments: [],
+    organized: "",
+    organizedAt: 0,
+    hint: "",
+    reflection: "",
+    reflectionAt: 0,
+  };
+  await db.saveNote(n);
+  location.hash = `#/note/${encodeURIComponent(n.id)}`;
+}
+
+async function openNote(id) {
+  const n = await db.getNote(id);
+  if (!n) {
+    location.hash = "";
+    return;
+  }
+  if (note && note.id !== n.id) saveNow();
+  note = n;
+  $("listView").hidden = true;
+  $("noteView").hidden = false;
+  $("noteMenu").hidden = true;
+  $("fDate").value = n.date || "";
+  $("fKind").value = n.kind || "sermon";
+  $("fTitle").value = n.title || "";
+  $("fPassage").value = n.passage || "";
+  $("fPreacher").value = n.preacher || "";
+  $("memo").value = n.memo || "";
+  $("hint").value = n.hint || "";
+  $("reflection").value = n.reflection || "";
+  $("metaBox").open = !n.title && !n.memo && !n.segments.length;
+  $("segments").innerHTML = "";
+  segNodes.clear();
+  renderMeta();
+  renderSegments();
+  renderOrganized();
+  renderReflectionTime();
+  renderRecBar();
+  showTab(n.memo || !n.segments.length ? "memo" : "transcript");
+  window.scrollTo(0, 0);
+}
+
+function renderMeta() {
+  $("noteHeading").textContent = note.title || kindName(note.kind);
+  const bits = [dateLabel(note.date), note.title, note.passage].filter(Boolean);
+  $("metaSummary").textContent = bits.length > 1 ? bits.join(" · ") : `${kindName(note.kind)} 정보 (제목, 본문)`;
+}
+
+function showTab(name) {
+  tab = name;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === name));
+  if (name === "transcript") fitAll();
+}
+
+// ---------- 받아쓰기 ----------
+const segNodes = new Map();
+
+function segStateText(s) {
+  switch (s.status) {
+    case "recording": return ["녹음 중…", ""];
+    case "queued": return ["받아쓰기 대기", ""];
+    case "working": return [s.note || "받아쓰는 중…", ""];
+    case "waiting": return [s.note || "대기 중", ""];
+    case "error": return [`실패: ${s.error || ""}`, "err"];
+    case "done": return [s.edited ? "직접 고침" : "완료", "ok"];
+    default: return ["", ""];
+  }
+}
+
+function fit(ta) {
+  ta.style.height = "auto";
+  ta.style.height = `${ta.scrollHeight + 2}px`;
+}
+
+function fitAll() {
+  for (const { ta } of segNodes.values()) if (!ta.hidden) fit(ta);
+}
+
+function renderSegments() {
+  if (!note) return;
+  const box = $("segments");
+  const segs = [...note.segments].sort((a, b) => a.startedAt - b.startedAt);
+  const keep = new Set(segs.map((s) => s.chunkId));
+  for (const [id, n] of segNodes) {
+    if (!keep.has(id)) { n.el.remove(); segNodes.delete(id); }
+  }
+  for (const s of segs) {
+    let n = segNodes.get(s.chunkId);
+    if (!n) {
+      const el = document.createElement("div");
+      el.className = "seg";
+      const head = document.createElement("div");
+      head.className = "seg-head";
+      const time = document.createElement("span");
+      const state = document.createElement("span");
+      state.className = "seg-state";
+      const retry = document.createElement("button");
+      retry.className = "link-btn";
+      retry.textContent = "다시";
+      retry.onclick = () => T.retryOne(s.chunkId);
+      head.append(time, state, retry);
+      const ta = document.createElement("textarea");
+      ta.rows = 2;
+      ta.oninput = () => {
+        const seg = T.segmentOf(note, s.chunkId);
+        if (!seg) return;
+        seg.text = ta.value;
+        seg.edited = true;
+        fit(ta);
+        saveSoon();
+      };
+      el.append(head, ta);
+      n = { el, time, state, retry, ta };
+      segNodes.set(s.chunkId, n);
+    }
+    box.append(n.el);
+    n.time.textContent = s.label || clock(s.startedAt);
+    const [txt, cls] = segStateText(s);
+    n.state.textContent = txt;
+    n.state.className = `seg-state ${cls}`;
+    n.retry.hidden = s.status !== "error";
+    const show = s.status === "done";
+    n.ta.hidden = !show;
+    if (show && document.activeElement !== n.ta && n.ta.value !== (s.text || "")) {
+      n.ta.value = s.text || "";
+    }
+    if (show && !s.text) n.ta.placeholder = "(말소리가 없었습니다)";
+    if (show && tab === "transcript") fit(n.ta);
+  }
+  $("noSegments").hidden = segs.length > 0;
+  $("retryAll").hidden = !segs.some((s) => s.status === "error");
+  const pending = T.pendingCount(note) + segs.filter((s) => s.status === "recording").length;
+  $("trBadge").hidden = !pending;
+  $("trBadge").textContent = pending;
+  renderRecBar();
+}
+
+function renderRecBar() {
+  const on = recorder.active && note && recNoteId === note.id;
+  $("recBar").hidden = !on && !(note && T.pendingCount(note));
+  $("recBar").querySelector(".dot").hidden = !on;
+  $("recTime").textContent = on ? `녹음 중 ${mmss(recorder.elapsed)}` : "";
+  const btn = $("recBtn");
+  btn.classList.toggle("on", on);
+  btn.textContent = on ? "■ 정지" : "● 녹음";
+  if (note) {
+    const p = T.pendingCount(note);
+    let q = p ? `받아쓰기 대기 ${p}` : "";
+    if (T.paused === "offline") q = "인터넷 연결을 기다리는 중";
+    else if (T.paused === "daily") q = "오늘 받아쓰기 한도 초과";
+    else if (T.paused === "key") q = "설정에서 키를 넣어 주세요";
+    $("recQueue").textContent = q;
+  }
+}
+
+// ---------- 녹음 ----------
+const recorder = new Recorder({
+  onChunkStart: (c) => T.chunkStarted(c),
+  onChunkReady: (c) => T.chunkReady(c),
+  onTick: () => {
+    if (note && recNoteId === note.id) renderRecBar();
+    if (!$("listView").hidden) renderRecBanner();
+  },
+  onStop: () => {
+    recNoteId = null;
+    renderRecBar();
+    renderRecBanner();
+  },
+});
+
+async function toggleRecord() {
+  if (!note) return;
+  if (recorder.active) {
+    if (recNoteId !== note.id) {
+      if (!confirm("다른 노트에서 녹음 중입니다. 그 녹음을 멈추고 여기서 새로 녹음할까요?")) return;
+    } else {
+      setBusy($("recBtn"), true);
+      await recorder.stop();
+      setBusy($("recBtn"), false);
+      renderRecBar();
+      toast("녹음을 멈췄습니다. 남은 부분을 받아쓰는 중입니다.");
+      return;
+    }
+    await recorder.stop();
+  }
+  try {
+    recNoteId = note.id;
+    await recorder.start(note.id);
+    renderRecBar();
+    toast(G.settings.key
+      ? "녹음을 시작했습니다. 2분마다 받아쓰기가 채워집니다. 메모는 그대로 적으시면 됩니다."
+      : "녹음을 시작했습니다. 설정에서 Gemini 키를 넣으면 받아쓰기가 시작됩니다.", 5000);
+  } catch (e) {
+    recNoteId = null;
+    renderRecBar();
+    const denied = e?.name === "NotAllowedError" || e?.name === "SecurityError";
+    toast(denied ? "마이크 권한이 필요합니다. 크롬 주소창 옆 설정에서 마이크를 허용해 주세요." : (e.message || String(e)), 6000);
+  }
+}
+
+// ---------- 정리 / 느낀점 ----------
+function hasContent(n) {
+  return !!(n.memo?.trim() || T.transcriptOf(n));
+}
+
+// 정리하기 전에 지금까지 녹음된 부분을 끊어서 받아쓰기를 기다립니다.
+async function catchUpTranscript(n) {
+  if (!G.settings.key) return;
+  if (recorder.active && recNoteId === n.id) {
+    const c = await recorder.flush();
+    if (c) toast("지금까지 녹음된 부분을 받아쓰는 중입니다…", 8000);
+  }
+  if (n.segments.some((s) => s.status === "queued" || s.status === "working")) {
+    await T.waitIdle(n.id, 90000);
+  }
+}
+
+function needKey() {
+  if (G.settings.key) return false;
+  toast("먼저 설정에서 Gemini API 키를 넣어 주세요.");
+  openSettings();
+  return true;
+}
+
+async function doTidy() {
+  if (!note || busyTidy || needKey()) return;
+  const n = note;
+  busyTidy = true;
+  setBusy($("tidyBtn"), true, "정리 중");
+  $("orgEmpty").textContent = "정리하는 중입니다…";
+  try {
+    await catchUpTranscript(n);
+    if (!hasContent(n)) {
+      toast("먼저 메모를 적거나 녹음해 주세요.");
+      return;
+    }
+    const md = await G.tidy(n, T.transcriptOf(n), () => toast("오늘 Flash 한도를 넘어 가벼운 모델로 정리합니다."));
+    n.organized = md;
+    n.organizedAt = Date.now();
+    await db.saveNote(n);
+    if (note === n) {
+      leaveOrgEdit(false);
+      renderOrganized();
+      showTab("organized");
+    }
+  } catch (e) {
+    toast(`정리하지 못했습니다. ${e.message || e}`, 6000);
+  } finally {
+    busyTidy = false;
+    setBusy($("tidyBtn"), false, "정리하기");
+    renderOrganized();
+  }
+}
+
+async function doReflect() {
+  if (!note || busyReflect || needKey()) return;
+  const n = note;
+  if (n.reflection?.trim() && !confirm("지금 느낀점을 새로 쓴 내용으로 바꿀까요?")) return;
+  busyReflect = true;
+  setBusy($("reflectBtn"), true, "쓰는 중");
+  showTab("reflection");
+  try {
+    await catchUpTranscript(n);
+    if (!hasContent(n) && !n.organized?.trim()) {
+      toast("먼저 메모를 적거나 녹음해 주세요.");
+      return;
+    }
+    const text = await G.reflect(n, T.transcriptOf(n), () => toast("오늘 Flash 한도를 넘어 가벼운 모델로 씁니다."));
+    n.reflection = text;
+    n.reflectionAt = Date.now();
+    await db.saveNote(n);
+    if (note === n) {
+      $("reflection").value = text;
+      renderReflectionTime();
+    }
+  } catch (e) {
+    toast(`느낀점을 쓰지 못했습니다. ${e.message || e}`, 6000);
+  } finally {
+    busyReflect = false;
+    setBusy($("reflectBtn"), false, "느낀점 쓰기");
+  }
+}
+
+function renderOrganized() {
+  if (!note) return;
+  const has = !!note.organized?.trim();
+  $("orgView").innerHTML = has ? mdToHtml(note.organized) : "";
+  $("orgEmpty").hidden = has;
+  if (!busyTidy) {
+    $("orgEmpty").innerHTML = "아래 <b>정리하기</b>를 누르면 메모와 받아쓴 글을 깔끔하게 정리합니다.<br>설교 중간에 여러 번 눌러도 됩니다.";
+  }
+  $("orgEdit").hidden = !has;
+  $("orgTime").textContent = note.organizedAt ? `${clock(note.organizedAt)} 정리` : "";
+}
+
+function renderReflectionTime() {
+  $("refTime").textContent = note?.reflectionAt ? `${clock(note.reflectionAt)} 작성` : "";
+}
+
+let orgEditing = false;
+function enterOrgEdit() {
+  orgEditing = true;
+  $("orgText").value = note.organized || "";
+  $("orgText").hidden = false;
+  $("orgView").hidden = true;
+  $("orgEdit").textContent = "고치기 완료";
+}
+
+function leaveOrgEdit(apply = true) {
+  if (!orgEditing) return;
+  orgEditing = false;
+  if (apply && note) {
+    note.organized = $("orgText").value;
+    db.saveNote(note);
+  }
+  $("orgText").hidden = true;
+  $("orgView").hidden = false;
+  $("orgEdit").textContent = "직접 고치기";
+  renderOrganized();
+}
+
+// ---------- 공유 / 내보내기 ----------
+function shareText(n) {
+  const head = [`[${dateLabel(n.date)} ${kindName(n.kind)}] ${n.title || ""}`.trim()];
+  if (n.passage) head.push(`본문: ${n.passage}`);
+  if (n.preacher) head.push(`설교자: ${n.preacher}`);
+  const parts = [head.join("\n")];
+  if (n.organized?.trim()) parts.push(`■ 설교 정리\n\n${mdToText(n.organized)}`);
+  else if (n.memo?.trim()) parts.push(`■ 메모\n${n.memo.trim()}`);
+  if (n.reflection?.trim()) parts.push(`■ 느낀점\n${n.reflection.trim()}`);
+  return parts.join("\n\n");
+}
+
+function fullText(n) {
+  const parts = [shareText(n)];
+  if (n.organized?.trim() && n.memo?.trim()) parts.push(`■ 내 메모\n${n.memo.trim()}`);
+  const tr = T.transcriptOf(n);
+  if (tr) parts.push(`■ 받아쓰기\n${tr}`);
+  return parts.join("\n\n");
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("복사했습니다.");
+  } catch {
+    toast("복사하지 못했습니다.");
+  }
+}
+
+function download(name, text, type = "text/plain;charset=utf-8") {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name.replace(/[\\/:*?"<>|]/g, "_");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function menuAction(act) {
+  $("noteMenu").hidden = true;
+  if (!note) return;
+  if (act === "share") {
+    const text = shareText(note);
+    if (navigator.share) {
+      try { await navigator.share({ title: note.title || "설교 노트", text }); } catch { /* 취소 */ }
+    } else {
+      copyText(text);
+    }
+  } else if (act === "copy") {
+    copyText(fullText(note));
+  } else if (act === "download") {
+    download(`${note.date} ${note.title || kindName(note.kind)}.txt`, fullText(note));
+  } else if (act === "import") {
+    $("importFile").click();
+  } else if (act === "delete") {
+    if (!confirm("이 노트를 지울까요? 되돌릴 수 없습니다.")) return;
+    if (recNoteId === note.id) await recorder.stop();
+    await db.deleteNote(note.id);
+    note = null;
+    location.hash = "";
+  }
+}
+
+function audioMime(file) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  const map = {
+    m4a: "audio/mp4", mp4: "audio/mp4", aac: "audio/aac", mp3: "audio/mp3", wav: "audio/wav",
+    ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", flac: "audio/flac", webm: "audio/webm",
+    amr: "audio/amr", "3gp": "audio/3gpp",
+  };
+  return map[ext] || file.type || "audio/mp4";
+}
+
+async function importAudio(file) {
+  if (!file || !note) return;
+  const chunk = {
+    id: db.newId(),
+    noteId: note.id,
+    kind: "file",
+    file,
+    mime: audioMime(file),
+    label: `불러온 파일: ${file.name}`,
+    state: "ready",
+    startedAt: file.lastModified || Date.now(),
+    createdAt: Date.now(),
+  };
+  await db.putChunk(chunk);
+  await T.chunkReady(chunk);
+  showTab("transcript");
+  toast(G.settings.key ? "녹음 파일을 받아쓰는 중입니다. 긴 파일은 몇 분 걸릴 수 있어요." : "설정에서 키를 넣으면 받아쓰기를 시작합니다.", 5000);
+}
+
+// ---------- 설정 ----------
+function fillSelect(sel, names, value) {
+  sel.innerHTML = "";
+  const list = [...new Set([value, ...names].filter(Boolean))];
+  for (const n of list) {
+    const o = document.createElement("option");
+    o.value = n;
+    o.textContent = n;
+    sel.append(o);
+  }
+  sel.value = value;
+}
+
+function cachedModels() {
+  try { return JSON.parse(localStorage.getItem("gemini.models") || "[]"); } catch { return []; }
+}
+
+function renderUsage() {
+  const u = G.usageToday();
+  const ul = $("sUsage");
+  ul.innerHTML = "";
+  const names = Object.keys(u);
+  if (!names.length) {
+    const li = document.createElement("li");
+    li.textContent = "아직 사용하지 않았습니다.";
+    ul.append(li);
+  }
+  for (const n of names) {
+    const li = document.createElement("li");
+    li.textContent = `${n}: ${u[n]}회`;
+    ul.append(li);
+  }
+}
+
+async function renderStorage() {
+  const chunks = await db.allChunks();
+  let bytes = 0;
+  for (const c of chunks) {
+    if (c.kind === "file") bytes += c.file?.size || 0;
+    else for (const p of c.parts || []) bytes += p.size || 0;
+  }
+  const mb = (bytes / 1048576).toFixed(1);
+  $("sStorage").textContent = `녹음 보관 ${chunks.length}조각 · ${mb}MB`;
+}
+
+let keyAtOpen = "";
+function openSettings() {
+  keyAtOpen = G.settings.key;
+  $("sKey").value = G.settings.key;
+  $("sStatus").textContent = G.settings.key ? "키가 저장되어 있습니다." : "";
+  fillSelect($("sSmart"), cachedModels(), G.settings.smart);
+  fillSelect($("sFast"), cachedModels(), G.settings.fast);
+  renderUsage();
+  renderStorage();
+  $("settings").showModal();
+}
+
+async function checkKey() {
+  const key = $("sKey").value.trim();
+  if (!key) {
+    $("sStatus").textContent = "키를 넣어 주세요.";
+    return;
+  }
+  G.settings.key = key;
+  setBusy($("sCheck"), true);
+  $("sStatus").textContent = "확인하는 중…";
+  try {
+    const names = await G.listModels();
+    localStorage.setItem("gemini.models", JSON.stringify(names));
+    const pick = G.suggestModels(names);
+    G.settings.smart = pick.smart;
+    G.settings.fast = pick.fast;
+    fillSelect($("sSmart"), names, pick.smart);
+    fillSelect($("sFast"), names, pick.fast);
+    $("sStatus").textContent = `키 확인 완료. 정리는 ${pick.smart}, 받아쓰기는 ${pick.fast}로 정했습니다.`;
+    T.kick();
+  } catch (e) {
+    $("sStatus").textContent = `확인 실패: ${e.message || e}`;
+  } finally {
+    setBusy($("sCheck"), false);
+  }
+}
+
+async function backup() {
+  const notes = await db.allNotes();
+  const data = { app: "sermon-notes", version: 1, exportedAt: new Date().toISOString(), notes };
+  download(`설교노트 백업 ${today()}.json`, JSON.stringify(data, null, 1), "application/json");
+}
+
+async function restore(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== "sermon-notes" || !Array.isArray(data.notes)) throw new Error("설교 노트 백업 파일이 아닙니다.");
+    const notes = data.notes.map((n) => ({
+      ...n,
+      segments: (n.segments || []).map((s) => (s.status === "done" ? s : { ...s, status: "done", note: "" })),
+    }));
+    await db.importNotes(notes);
+    toast(`노트 ${notes.length}개를 불러왔습니다.`);
+    if (!$("listView").hidden) renderList();
+  } catch (e) {
+    toast(`불러오지 못했습니다. ${e.message || e}`, 6000);
+  }
+}
+
+async function cleanAudio() {
+  const done = (await db.allChunks()).filter((c) => c.state === "done");
+  if (!done.length) {
+    toast("지울 녹음이 없습니다.");
+    return;
+  }
+  if (!confirm(`받아쓰기가 끝난 녹음 ${done.length}조각을 지울까요? 받아쓴 글은 그대로 남습니다.`)) return;
+  for (const c of done) await db.deleteChunk(c.id);
+  renderStorage();
+  toast("녹음을 지웠습니다.");
+}
+
+// ---------- 이벤트 연결 ----------
+function bindField(id, key, after) {
+  $(id).addEventListener("input", () => {
+    if (!note) return;
+    note[key] = $(id).value;
+    saveSoon();
+    after?.();
+  });
+}
+
+function init() {
+  $("newSermon").onclick = () => newNote("sermon");
+  $("newStudy").onclick = () => newNote("study");
+  $("search").oninput = () => renderList();
+  $("openSettings").onclick = openSettings;
+  $("keyNoticeBtn").onclick = openSettings;
+  $("gotoRecNote").onclick = () => { if (recNoteId) location.hash = `#/note/${encodeURIComponent(recNoteId)}`; };
+
+  $("backBtn").onclick = () => {
+    leaveOrgEdit();
+    if (history.length > 1 && location.hash) history.back();
+    else location.hash = "";
+  };
+  $("menuBtn").onclick = (e) => {
+    e.stopPropagation();
+    $("noteMenu").hidden = !$("noteMenu").hidden;
+  };
+  document.addEventListener("click", (e) => {
+    if (!$("noteMenu").hidden && !$("noteMenu").contains(e.target)) $("noteMenu").hidden = true;
+  });
+  $("noteMenu").querySelectorAll("button").forEach((b) => { b.onclick = () => menuAction(b.dataset.act); });
+  $("importFile").onchange = (e) => { importAudio(e.target.files[0]); e.target.value = ""; };
+
+  bindField("fDate", "date", renderMeta);
+  bindField("fKind", "kind", renderMeta);
+  bindField("fTitle", "title", renderMeta);
+  bindField("fPassage", "passage", renderMeta);
+  bindField("fPreacher", "preacher");
+  bindField("memo", "memo");
+  bindField("hint", "hint");
+  bindField("reflection", "reflection");
+
+  document.querySelectorAll(".tab").forEach((b) => {
+    b.onclick = () => {
+      if (b.dataset.tab !== "organized") leaveOrgEdit();
+      showTab(b.dataset.tab);
+    };
+  });
+  $("orgEdit").onclick = () => (orgEditing ? leaveOrgEdit() : enterOrgEdit());
+  $("orgText").addEventListener("input", () => {
+    if (note) { note.organized = $("orgText").value; saveSoon(); }
+  });
+  $("retryAll").onclick = () => note && T.retryErrors(note.id);
+
+  $("recBtn").onclick = toggleRecord;
+  $("tidyBtn").onclick = doTidy;
+  $("reflectBtn").onclick = doReflect;
+
+  $("sCheck").onclick = checkKey;
+  $("sSmart").onchange = () => { G.settings.smart = $("sSmart").value; };
+  $("sFast").onchange = () => { G.settings.fast = $("sFast").value; };
+  $("sBackup").onclick = backup;
+  $("sRestore").onclick = () => $("restoreFile").click();
+  $("restoreFile").onchange = (e) => { restore(e.target.files[0]); e.target.value = ""; };
+  $("sCleanAudio").onclick = cleanAudio;
+  $("settings").addEventListener("close", () => {
+    const k = $("sKey").value.trim();
+    if (k !== G.settings.key) G.settings.key = k;
+    if (G.settings.key !== keyAtOpen) T.kick();
+    $("keyNotice").hidden = !!G.settings.key;
+  });
+
+  T.onChange((noteId) => {
+    if (note && note.id === noteId) renderSegments();
+  });
+
+  window.addEventListener("hashchange", route);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveNow(); });
+  window.addEventListener("pagehide", saveNow);
+  window.addEventListener("beforeunload", (e) => {
+    if (recorder.active) { e.preventDefault(); e.returnValue = ""; }
+  });
+
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.storage?.persist?.().catch(() => {});
+
+  route();
+  T.recover();
+}
+
+init();
