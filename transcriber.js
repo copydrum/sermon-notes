@@ -98,11 +98,17 @@ export function pendingCount(note) {
   return note.segments.filter((s) => ["queued", "working", "waiting"].includes(s.status)).length;
 }
 
+// 아직 글로 옮기지 못한 녹음 (대기 중이거나 실패한 것)
+export function missingCount(note) {
+  return pendingCount(note) + note.segments.filter((s) => s.status === "error").length;
+}
+
 // 이 노트에서 받아쓰기를 기다리는 조각이 없어질 때까지 (최대 timeoutMs) 기다립니다.
 export async function waitIdle(noteId, timeoutMs) {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     const note = await getNote(noteId);
+    if (!note) return;
     const left = note.segments.filter((s) => s.status === "queued" || s.status === "working").length;
     if (!left || paused) return;
     await G.sleep(1000);
@@ -144,6 +150,7 @@ async function pump() {
 
 async function contextFor(chunk) {
   const note = await getNote(chunk.noteId);
+  if (!note) return {};
   const prev = note.segments
     .filter((s) => s.text && s.startedAt < (chunk.startedAt || chunk.createdAt))
     .sort((a, b) => a.startedAt - b.startedAt)
@@ -189,8 +196,9 @@ async function transcribeImported(chunk, ctx) {
     await throttle();
     return await G.transcribeFile(chunk.file, chunk.mime, ctx, (s) => setSeg(chunk, { note: s }));
   } catch (e) {
-    if (!isFormatError(e)) throw e;
-    await setSeg(chunk, { note: "형식을 바꿔 다시 받아쓰는 중" });
+    // 형식을 못 읽거나 녹음이 길어 글이 잘리면, 5분씩 나눠 다시 받아씁니다.
+    if (!isFormatError(e) && !e.truncated) throw e;
+    await setSeg(chunk, { note: "나눠서 다시 받아쓰는 중" });
     const pieces = await toWavPieces(chunk.file, 300);
     const out = [];
     for (let i = 0; i < pieces.length; i++) {

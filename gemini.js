@@ -1,4 +1,4 @@
-// Gemini API 호출: 받아쓰기, 정리하기, 느낀점 쓰기.
+// Gemini API 호출: 받아쓰기. 정리하기와 느낀점은 Claude 를 쓸 수 없을 때만 맡습니다.
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 const UPLOAD = "https://generativelanguage.googleapis.com/upload/v1beta/files";
 
@@ -15,12 +15,13 @@ export const settings = {
 };
 
 export class GeminiError extends Error {
-  constructor(message, { status = 0, daily = false, retryAfter = 0, network = false } = {}) {
+  constructor(message, { status = 0, daily = false, retryAfter = 0, network = false, truncated = false } = {}) {
     super(message);
     this.status = status;
     this.daily = daily;
     this.retryAfter = retryAfter;
     this.network = network;
+    this.truncated = truncated;
   }
   get quota() { return this.status === 429; }
 }
@@ -38,7 +39,7 @@ function loadUsage() {
   return { day: quotaDay(), counts: {} };
 }
 
-function countUsage(model) {
+export function countUsage(model) {
   const u = loadUsage();
   u.counts[model] = (u.counts[model] || 0) + 1;
   localStorage.setItem("gemini.usage", JSON.stringify(u));
@@ -107,14 +108,19 @@ export async function generate(model, system, parts) {
     .map((p) => p.text)
     .join("")
     .trim();
-  if (!text && cand.finishReason && cand.finishReason !== "STOP") {
-    throw new GeminiError(`AI 응답이 중간에 멈췄습니다 (${cand.finishReason}).`);
+  if (cand.finishReason === "MAX_TOKENS") {
+    throw new GeminiError("AI 응답이 너무 길어 중간에 잘렸습니다.", { truncated: true });
+  }
+  if (cand.finishReason && cand.finishReason !== "STOP") {
+    if (!text) throw new GeminiError(`AI 응답이 중간에 멈췄습니다 (${cand.finishReason}).`);
+    return `${text}\n(… 여기서 글이 끊겼습니다)`;
   }
   return text;
 }
 
 // 품질 모델이 오늘 한도를 넘으면 가벼운 모델로 한 번 더 시도합니다.
-async function generateSmart(system, parts, onFallback) {
+export async function generateSmart(system, text, onFallback) {
+  const parts = [{ text }];
   try {
     return await generate(settings.smart, system, parts);
   } catch (e) {
@@ -260,81 +266,6 @@ async function uploadFile(file, mime) {
   }
   if (info.state === "FAILED") throw new GeminiError("올린 녹음 파일을 Gemini가 읽지 못했습니다.");
   return info;
-}
-
-// ---- 정리하기 ----
-const TIDY_SYSTEM = `너는 고신 장로교회 성도의 설교 노트를 정리해 주는 도우미다.
-사용자는 설교를 들으며 휴대폰에 급히 메모했다. 메모에는 오타, 줄임말, 끊긴 문장이 많다. 녹음 받아쓰기도 함께 올 수 있는데, 뒷자리 녹음이라 잘못 들은 단어가 있을 수 있다.
-목표: 나중에 다시 읽고 점심 후 조별 나눔에서 쓸 수 있는 깔끔한 설교 노트를 만든다.
-
-규칙:
-- 메모와 받아쓰기에 있는 내용만 쓴다. 설교에 없던 해석, 예화, 성경 구절을 지어내지 않는다.
-- 오타, 띄어쓰기, 잘못 들은 말(특히 성경 책 이름, 인물, 지명, 신학 용어)을 문맥에 맞게 고친다.
-- 메모는 사용자가 중요하다고 느껴 직접 적은 부분이니 빠뜨리지 말고 꼭 반영한다.
-- 설교가 아직 진행 중일 수 있다. 지금까지 나온 내용만 정리하고, 끝나지 않았다는 말은 쓰지 않는다.
-- 쉬운 말로 간결하게 쓴다. 설교자의 말투를 흉내 내지 않는다.
-- 아래 형식의 마크다운으로만 답한다. 내용이 없는 항목은 통째로 뺀다.
-
-## 한 줄 요약
-(설교의 핵심 메시지 한 문장)
-
-## 본문 말씀
-- (설교에서 읽거나 인용한 성경 구절과 그 요지)
-
-## 설교 흐름
-### 1. (소제목)
-- (요점)
-### 2. (소제목)
-- (요점)
-(설교자가 대지를 나눴으면 그 구분을 따른다)
-
-## 기억할 말씀
-> (설교자의 인상 깊은 말을 거의 그대로 2~4개)
-
-## 적용
-- (설교에서 제시한 삶의 적용)`;
-
-function header(note) {
-  const kind = note.kind === "study" ? "성경공부" : "주일 설교";
-  const lines = [`종류: ${kind}`, `날짜: ${note.date}`];
-  if (note.title) lines.push(`제목: ${note.title}`);
-  if (note.passage) lines.push(`본문: ${note.passage}`);
-  if (note.preacher) lines.push(`설교자: ${note.preacher}`);
-  return lines.join("\n");
-}
-
-export async function tidy(note, transcript, onFallback) {
-  const memo = (note.memo || "").trim();
-  const parts = [header(note)];
-  parts.push(`[내가 적은 메모]\n${memo || "(없음)"}`);
-  parts.push(`[녹음 받아쓰기]\n${transcript || "(없음)"}`);
-  return generateSmart(TIDY_SYSTEM, [{ text: parts.join("\n\n") }], onFallback);
-}
-
-// ---- 느낀점 ----
-const REFLECT_SYSTEM = `너는 고신 장로교회 성도가 주일 점심 후 조별 나눔에서 말할 "느낀점" 초안을 써 주는 도우미다.
-
-규칙:
-- 사용자 본인의 1인칭("저는")으로, 나눔 자리에서 말하듯 자연스러운 존댓말로 쓴다.
-- 2~3문단, 전체 400~600자. 소박하고 솔직하게 쓰고, 과장된 감동 표현이나 설교하는 말투는 피한다.
-- 설교의 핵심 메시지 하나를 중심에 두고, 그 말씀이 내 삶에 어떻게 와닿았는지 쓴다.
-- 개혁주의 신앙(하나님의 주권과 은혜, 성경 중심, 오직 믿음으로 의롭다 하심)에 맞게 쓰고, 행위로 구원받는다는 식의 표현은 쓰지 않는다.
-- "마음에 남은 한 줄"이 주어지면 그것을 중심으로 쓴다.
-- 사용자의 구체적인 개인사(가족, 직장 사건 등)는 지어내지 않는다. 누구나 공감할 만한 일상의 모습으로 쓴다.
-- 마지막 줄은 "이번 주 실천: "으로 시작하는 구체적인 한 가지로 끝낸다.
-- 마크다운 기호 없이 일반 글로 쓴다.`;
-
-export async function reflect(note, transcript, onFallback) {
-  const parts = [header(note)];
-  if (note.organized?.trim()) {
-    parts.push(`[정리된 설교 노트]\n${note.organized.trim()}`);
-    if (note.memo?.trim()) parts.push(`[내가 직접 적은 메모]\n${note.memo.trim()}`);
-  } else {
-    parts.push(`[내가 적은 메모]\n${note.memo?.trim() || "(없음)"}`);
-    parts.push(`[녹음 받아쓰기]\n${transcript || "(없음)"}`);
-  }
-  parts.push(`[마음에 남은 한 줄]\n${note.hint?.trim() || "(없음)"}`);
-  return generateSmart(REFLECT_SYSTEM, [{ text: parts.join("\n\n") }], onFallback);
 }
 
 // ---- 도구 ----

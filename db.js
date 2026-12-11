@@ -42,6 +42,8 @@ export function newId() {
 
 // 노트는 메모리에 한 벌만 두고 모든 수정이 같은 객체를 거치게 해서, 타이핑과 받아쓰기가 서로 덮어쓰지 않게 합니다.
 const cache = new Map();
+// 지운 노트. AI 정리나 받아쓰기가 뒤늦게 끝나도 다시 저장되지 않게 합니다.
+const deleted = new Set();
 
 export async function getNote(id) {
   if (cache.has(id)) return cache.get(id);
@@ -59,18 +61,21 @@ export async function allNotes() {
 }
 
 export async function saveNote(note) {
+  if (deleted.has(note.id)) return;
   note.updatedAt = Date.now();
   cache.set(note.id, note);
   await wrap((await store("notes", "readwrite")).put(note));
 }
 
 export async function deleteNote(id) {
+  deleted.add(id);
   cache.delete(id);
   await wrap((await store("notes", "readwrite")).delete(id));
   for (const c of await chunksOf(id)) await deleteChunk(c.id);
 }
 
 export async function putChunk(chunk) {
+  if (deleted.has(chunk.noteId)) return;
   await wrap((await store("chunks", "readwrite")).put(chunk));
 }
 
@@ -94,6 +99,7 @@ export async function importNotes(notes) {
   const s = await store("notes", "readwrite");
   for (const n of notes) {
     n.segments ??= [];
+    deleted.delete(n.id);
     cache.set(n.id, n);
     s.put(n);
   }

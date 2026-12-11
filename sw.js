@@ -1,4 +1,4 @@
-const CACHE = "sermon-notes-v1";
+const CACHE = "sermon-notes-v2";
 const FILES = [
   "./",
   "index.html",
@@ -6,6 +6,9 @@ const FILES = [
   "app.js",
   "db.js",
   "gemini.js",
+  "claude.js",
+  "organize.js",
+  "kinds.js",
   "recorder.js",
   "transcriber.js",
   "md.js",

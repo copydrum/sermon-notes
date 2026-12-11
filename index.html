@@ -23,14 +23,14 @@
       <button class="link-btn" id="gotoRecNote">노트로 가기</button>
     </div>
     <div id="keyNotice" class="notice" hidden>
-      AI 기능을 쓰려면 먼저 <button class="link-btn" id="keyNoticeBtn">설정</button>에서 Gemini 키를 넣어 주세요.
+      AI 기능을 쓰려면 먼저 <button class="link-btn" id="keyNoticeBtn">설정</button>에서 API 키를 넣어 주세요.
     </div>
     <div class="list-tools">
-      <input id="search" type="search" placeholder="제목, 본문, 내용 검색">
+      <input id="search" type="search" placeholder="제목, 본문, 내용, 종류 검색">
     </div>
     <div class="new-row">
-      <button id="newSermon" class="primary big">+ 주일 설교</button>
-      <button id="newStudy" class="secondary big">+ 성경공부</button>
+      <span id="newQuick" class="new-quick"></span>
+      <button id="newOther" class="secondary big">+ 다른 예배 · 모임</button>
     </div>
     <ul id="noteList" class="note-list"></ul>
     <p id="emptyList" class="empty" hidden>아직 노트가 없습니다.<br>위의 버튼으로 새 노트를 만들어 보세요.</p>
@@ -57,10 +57,7 @@
       <div class="meta-grid">
         <label>날짜 <input id="fDate" type="date"></label>
         <label>종류
-          <select id="fKind">
-            <option value="sermon">주일 설교</option>
-            <option value="study">성경공부</option>
-          </select>
+          <select id="fKind"></select>
         </label>
         <label class="wide">제목 <input id="fTitle" type="text" placeholder="설교 제목"></label>
         <label class="wide">본문 <input id="fPassage" type="text" placeholder="예: 로마서 8:28-30"></label>
@@ -118,10 +115,36 @@
     </footer>
   </section>
 
+  <!-- 종류 고르기 -->
+  <dialog id="kindPicker">
+    <div class="settings">
+      <h2>어떤 노트를 쓸까요?</h2>
+      <div id="kindChoices" class="kind-choices"></div>
+      <h3>목록에 없으면</h3>
+      <div class="row-btns add-row">
+        <input id="pickNew" type="text" maxlength="20" placeholder="예: 부흥회" aria-label="새 종류 이름">
+        <button type="button" id="pickNewBtn" class="primary">만들고 시작</button>
+      </div>
+      <p class="sub">이름과 순서는 설정 ⚙ 에서 바꿀 수 있습니다.</p>
+      <button type="button" id="pickClose" class="secondary">닫기</button>
+    </div>
+  </dialog>
+
   <!-- 설정 -->
   <dialog id="settings">
     <form method="dialog" class="settings">
       <h2>설정</h2>
+      <h3>정리하기 · 느낀점 (Claude)</h3>
+      <label>Claude API 키
+        <input id="sClaudeKey" type="password" autocomplete="off" placeholder="sk-ant-로 시작하는 키">
+      </label>
+      <p class="sub">
+        <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>에서 만듭니다.
+        키는 이 휴대폰에만 저장됩니다. 비워 두거나 Claude를 쓸 수 없을 때는 Gemini가 대신 씁니다.
+      </p>
+      <button type="button" id="sClaudeCheck" class="secondary">Claude 키 확인</button>
+      <p id="sClaudeStatus" class="sub"></p>
+      <h3>받아쓰기 (Gemini)</h3>
       <label>Gemini API 키
         <input id="sKey" type="password" autocomplete="off" placeholder="AIza로 시작하는 키">
       </label>
@@ -131,7 +154,7 @@
       </p>
       <button type="button" id="sCheck" class="secondary">키 확인하고 모델 불러오기</button>
       <p id="sStatus" class="sub"></p>
-      <label>정리·느낀점 모델 (품질 우선)
+      <label>예비 정리·느낀점 모델 (Claude를 못 쓸 때)
         <select id="sSmart"></select>
       </label>
       <label>받아쓰기 모델 (횟수 많음)
@@ -140,6 +163,13 @@
       <h3>오늘 사용량</h3>
       <p class="sub">무료 키 기준 Flash 하루 약 20회, Flash-Lite 하루 약 500회 (한국 시간 오후 4~5시에 초기화)</p>
       <ul id="sUsage" class="usage"></ul>
+      <h3>예배 · 모임 종류</h3>
+      <p class="sub">이름을 눌러 고칠 수 있습니다. 맨 위 두 개가 첫 화면에 큰 버튼으로 나옵니다.</p>
+      <ul id="sKinds" class="kind-edit"></ul>
+      <div class="row-btns add-row">
+        <input id="sKindNew" type="text" maxlength="20" placeholder="새 종류 이름" aria-label="새 종류 이름">
+        <button type="button" id="sKindAdd" class="secondary">추가</button>
+      </div>
       <h3>보관</h3>
       <div class="row-btns">
         <button type="button" id="sBackup" class="secondary">노트 백업 저장</button>

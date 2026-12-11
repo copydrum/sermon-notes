@@ -1,6 +1,9 @@
+import * as C from "./claude.js";
 import * as db from "./db.js";
 import * as G from "./gemini.js";
+import * as K from "./kinds.js";
 import { mdToHtml, mdToText } from "./md.js";
+import * as O from "./organize.js";
 import { Recorder } from "./recorder.js";
 import * as T from "./transcriber.js";
 
@@ -17,6 +20,8 @@ let busyReflect = false;
 let toastTimer = null;
 function toast(msg, ms = 3500) {
   const t = $("toast");
+  // 창이 열려 있으면 그 안에 넣어야 창 뒤로 가려지지 않습니다.
+  (document.querySelector("dialog[open]") || document.body).append(t);
   t.textContent = msg;
   t.hidden = false;
   clearTimeout(toastTimer);
@@ -44,10 +49,6 @@ function mmss(sec) {
   const s = sec % 60;
   const ms = `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   return h ? `${h}:${ms}` : ms;
-}
-
-function kindName(k) {
-  return k === "study" ? "성경공부" : "주일 설교";
 }
 
 const saveTimers = new Map();
@@ -79,20 +80,134 @@ function route() {
 }
 
 async function showList() {
+  leaveOrgEdit();
   saveNow();
   note = null;
   $("noteView").hidden = true;
   $("listView").hidden = false;
   $("noteMenu").hidden = true;
-  $("keyNotice").hidden = !!G.settings.key;
+  $("keyNotice").hidden = O.hasKey();
   renderRecBanner();
+  renderNewButtons();
   await renderList();
+}
+
+// ---------- 예배·모임 종류 ----------
+function newButton(kind, cls) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = cls;
+  b.textContent = `+ ${kind.name}`;
+  b.onclick = () => {
+    $("kindPicker").close();
+    newNote(kind.id);
+  };
+  return b;
+}
+
+// 첫 화면에는 목록 맨 위 두 개만 큰 버튼으로 둡니다.
+function renderNewButtons() {
+  const top = K.allKinds().slice(0, 2);
+  $("newQuick").replaceChildren(...top.map((k, i) => newButton(k, i ? "primary alt big" : "primary big")));
+}
+
+function openPicker() {
+  $("kindChoices").replaceChildren(...K.allKinds().map((k) => newButton(k, "secondary")));
+  $("pickNew").value = "";
+  $("kindPicker").showModal();
+}
+
+function pickNewKind() {
+  const kind = K.addKind($("pickNew").value);
+  if (!kind) {
+    toast("종류 이름을 적어 주세요.");
+    return;
+  }
+  $("kindPicker").close();
+  newNote(kind.id);
+}
+
+function renderKindEditor() {
+  const list = K.allKinds();
+  $("sKinds").replaceChildren(...list.map((k, i) => {
+    const li = document.createElement("li");
+    const name = document.createElement("input");
+    name.type = "text";
+    name.maxLength = 20;
+    name.value = k.name;
+    name.setAttribute("aria-label", "종류 이름");
+    name.onchange = () => {
+      if (K.renameKind(k.id, name.value)) toast("이름을 바꿨습니다.");
+      else toast("비어 있거나 이미 있는 이름입니다.");
+      renderKindEditor();
+    };
+    onEnter(name, () => name.blur());
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "secondary";
+    up.textContent = "↑";
+    up.setAttribute("aria-label", `${k.name} 위로`);
+    up.disabled = i === 0;
+    up.onclick = () => { K.moveUp(k.id); renderKindEditor(); };
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "secondary danger";
+    del.textContent = "삭제";
+    del.setAttribute("aria-label", `${k.name} 삭제`);
+    del.disabled = list.length === 1;
+    del.onclick = () => deleteKind(k.id);
+    li.append(name, up, del);
+    return li;
+  }));
+}
+
+function addKindInSettings() {
+  const name = $("sKindNew").value.trim();
+  if (!name) {
+    toast("종류 이름을 적어 주세요.");
+    return;
+  }
+  const exists = K.allKinds().some((k) => k.name === name);
+  K.addKind(name);
+  $("sKindNew").value = "";
+  renderKindEditor();
+  toast(exists ? "이미 있는 종류입니다." : `'${name}'을(를) 추가했습니다.`);
+}
+
+async function deleteKind(id) {
+  const used = (await db.allNotes()).filter((n) => (n.kind || "sermon") === id);
+  const name = K.kindName({ kind: id });
+  const extra = used.length ? ` 이미 쓴 노트 ${used.length}개는 그대로 남습니다.` : "";
+  if (!confirm(`'${name}' 종류를 목록에서 지울까요?${extra}`)) return;
+  for (const n of used) {
+    n.kindLabel = name;
+    await db.saveNote(n);
+  }
+  K.removeKind(id);
+  renderKindEditor();
+}
+
+// 설정 창에서 엔터를 누르면 창이 닫히는 것을 막고 대신 할 일을 합니다.
+function onEnter(input, fn) {
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing) return;
+    e.preventDefault();
+    fn();
+  });
+}
+
+function fillKindSelect(n) {
+  const id = n.kind || "sermon";
+  const list = K.allKinds();
+  if (!list.some((k) => k.id === id)) list.push({ id, name: K.kindName(n) }); // 목록에서 지운 종류
+  $("fKind").replaceChildren(...list.map((k) => new Option(k.name, k.id)));
+  $("fKind").value = id;
 }
 
 async function renderList() {
   const q = $("search").value.trim().toLowerCase();
   const notes = (await db.allNotes())
-    .filter((n) => !q || [n.title, n.passage, n.preacher, n.memo, n.organized, n.reflection, T.transcriptOf(n)]
+    .filter((n) => !q || [K.kindName(n), n.title, n.passage, n.preacher, n.memo, n.organized, n.reflection, T.transcriptOf(n)]
       .some((v) => (v || "").toLowerCase().includes(q)))
     .sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt);
   const ul = $("noteList");
@@ -102,8 +217,8 @@ async function renderList() {
     const top = document.createElement("div");
     top.className = "n-top";
     const kind = document.createElement("span");
-    kind.className = `kind ${n.kind === "study" ? "study" : ""}`;
-    kind.textContent = kindName(n.kind);
+    kind.textContent = K.kindName(n);
+    kind.className = `kind ${/공부/.test(kind.textContent) ? "study" : ""}`;
     const date = document.createElement("span");
     date.textContent = dateLabel(n.date);
     top.append(kind, date);
@@ -162,13 +277,14 @@ async function openNote(id) {
     location.hash = "";
     return;
   }
+  leaveOrgEdit(); // 고치던 정리본은 원래 노트에 저장하고 닫습니다.
   if (note && note.id !== n.id) saveNow();
   note = n;
   $("listView").hidden = true;
   $("noteView").hidden = false;
   $("noteMenu").hidden = true;
   $("fDate").value = n.date || "";
-  $("fKind").value = n.kind || "sermon";
+  fillKindSelect(n);
   $("fTitle").value = n.title || "";
   $("fPassage").value = n.passage || "";
   $("fPreacher").value = n.preacher || "";
@@ -188,9 +304,9 @@ async function openNote(id) {
 }
 
 function renderMeta() {
-  $("noteHeading").textContent = note.title || kindName(note.kind);
+  $("noteHeading").textContent = note.title || K.kindName(note);
   const bits = [dateLabel(note.date), note.title, note.passage].filter(Boolean);
-  $("metaSummary").textContent = bits.length > 1 ? bits.join(" · ") : `${kindName(note.kind)} 정보 (제목, 본문)`;
+  $("metaSummary").textContent = bits.length > 1 ? bits.join(" · ") : `${K.kindName(note)} 정보 (제목, 본문)`;
 }
 
 function showTab(name) {
@@ -318,6 +434,7 @@ const recorder = new Recorder({
 
 async function toggleRecord() {
   if (!note) return;
+  if (recorder.starting) return;
   if (recorder.active) {
     if (recNoteId !== note.id) {
       if (!confirm("다른 노트에서 녹음 중입니다. 그 녹음을 멈추고 여기서 새로 녹음할까요?")) return;
@@ -333,6 +450,7 @@ async function toggleRecord() {
   }
   try {
     recNoteId = note.id;
+    setBusy($("recBtn"), true);
     await recorder.start(note.id);
     renderRecBar();
     toast(G.settings.key
@@ -343,6 +461,8 @@ async function toggleRecord() {
     renderRecBar();
     const denied = e?.name === "NotAllowedError" || e?.name === "SecurityError";
     toast(denied ? "마이크 권한이 필요합니다. 크롬 주소창 옆 설정에서 마이크를 허용해 주세요." : (e.message || String(e)), 6000);
+  } finally {
+    setBusy($("recBtn"), false);
   }
 }
 
@@ -363,27 +483,46 @@ async function catchUpTranscript(n) {
   }
 }
 
+// 받아쓰기가 덜 됐으면 지금 있는 내용만으로 할지 묻습니다.
+function okWithMissing(n, what) {
+  const left = T.missingCount(n);
+  if (!left) return true;
+  if (!hasContent(n)) {
+    toast("받아쓰기가 아직 끝나지 않았습니다. 받아쓰기 탭을 확인하고 다시 눌러 주세요.", 6000);
+    return false;
+  }
+  return confirm(`아직 받아쓰지 못한 녹음이 ${left}개 있습니다. 지금 있는 내용만으로 ${what}?`);
+}
+
 function needKey() {
-  if (G.settings.key) return false;
-  toast("먼저 설정에서 Gemini API 키를 넣어 주세요.");
+  if (O.hasKey()) return false;
   openSettings();
+  toast("먼저 설정에서 Claude나 Gemini API 키를 넣어 주세요.");
   return true;
 }
 
 async function doTidy() {
   if (!note || busyTidy || needKey()) return;
   const n = note;
+  // 예전 노트는 손으로 고쳤는지 알 수 없으므로 함께 묻습니다.
+  if (n.organized?.trim() && n.organizedEdited !== false
+    && !confirm("직접 고친 정리본이 있을 수 있습니다. 새로 정리한 내용으로 바꿀까요?")) return;
+  const before = n.organized;
   busyTidy = true;
   setBusy($("tidyBtn"), true, "정리 중");
   $("orgEmpty").textContent = "정리하는 중입니다…";
   try {
     await catchUpTranscript(n);
+    if (!(await db.getNote(n.id)) || !okWithMissing(n, "정리할까요")) return;
     if (!hasContent(n)) {
       toast("먼저 메모를 적거나 녹음해 주세요.");
       return;
     }
-    const md = await G.tidy(n, T.transcriptOf(n), () => toast("오늘 Flash 한도를 넘어 가벼운 모델로 정리합니다."));
+    const md = await O.tidy(n, T.transcriptOf(n), (msg) => toast(msg, 8000));
+    if (!(await db.getNote(n.id))) return;
+    if (n.organized !== before && !confirm("정리하는 동안 정리본을 고치셨습니다. 새로 정리한 내용으로 바꿀까요?")) return;
     n.organized = md;
+    n.organizedEdited = false;
     n.organizedAt = Date.now();
     await db.saveNote(n);
     if (note === n) {
@@ -404,16 +543,21 @@ async function doReflect() {
   if (!note || busyReflect || needKey()) return;
   const n = note;
   if (n.reflection?.trim() && !confirm("지금 느낀점을 새로 쓴 내용으로 바꿀까요?")) return;
+  const before = n.reflection;
   busyReflect = true;
   setBusy($("reflectBtn"), true, "쓰는 중");
   showTab("reflection");
   try {
     await catchUpTranscript(n);
+    if (!(await db.getNote(n.id))) return;
+    if (!n.organized?.trim() && !okWithMissing(n, "느낀점을 쓸까요")) return;
     if (!hasContent(n) && !n.organized?.trim()) {
       toast("먼저 메모를 적거나 녹음해 주세요.");
       return;
     }
-    const text = await G.reflect(n, T.transcriptOf(n), () => toast("오늘 Flash 한도를 넘어 가벼운 모델로 씁니다."));
+    const text = await O.reflect(n, T.transcriptOf(n), (msg) => toast(msg, 8000));
+    if (!(await db.getNote(n.id))) return;
+    if (n.reflection !== before && !confirm("쓰는 동안 느낀점을 고치셨습니다. 새로 쓴 내용으로 바꿀까요?")) return;
     n.reflection = text;
     n.reflectionAt = Date.now();
     await db.saveNote(n);
@@ -469,7 +613,7 @@ function leaveOrgEdit(apply = true) {
 
 // ---------- 공유 / 내보내기 ----------
 function shareText(n) {
-  const head = [`[${dateLabel(n.date)} ${kindName(n.kind)}] ${n.title || ""}`.trim()];
+  const head = [`[${dateLabel(n.date)} ${K.kindName(n)}] ${n.title || ""}`.trim()];
   if (n.passage) head.push(`본문: ${n.passage}`);
   if (n.preacher) head.push(`설교자: ${n.preacher}`);
   const parts = [head.join("\n")];
@@ -517,7 +661,7 @@ async function menuAction(act) {
   } else if (act === "copy") {
     copyText(fullText(note));
   } else if (act === "download") {
-    download(`${note.date} ${note.title || kindName(note.kind)}.txt`, fullText(note));
+    download(`${note.date} ${note.title || K.kindName(note)}.txt`, fullText(note));
   } else if (act === "import") {
     $("importFile").click();
   } else if (act === "delete") {
@@ -606,13 +750,36 @@ async function renderStorage() {
 let keyAtOpen = "";
 function openSettings() {
   keyAtOpen = G.settings.key;
+  $("sClaudeKey").value = C.settings.key;
+  $("sClaudeStatus").textContent = C.settings.key ? "키가 저장되어 있습니다." : "";
   $("sKey").value = G.settings.key;
   $("sStatus").textContent = G.settings.key ? "키가 저장되어 있습니다." : "";
   fillSelect($("sSmart"), cachedModels(), G.settings.smart);
   fillSelect($("sFast"), cachedModels(), G.settings.fast);
   renderUsage();
+  renderKindEditor();
+  $("sKindNew").value = "";
   renderStorage();
   $("settings").showModal();
+}
+
+async function checkClaudeKey() {
+  const key = $("sClaudeKey").value.trim();
+  if (!key) {
+    $("sClaudeStatus").textContent = "키를 넣어 주세요.";
+    return;
+  }
+  C.settings.key = key;
+  setBusy($("sClaudeCheck"), true);
+  $("sClaudeStatus").textContent = "확인하는 중…";
+  try {
+    await C.checkKey();
+    $("sClaudeStatus").textContent = "키 확인 완료. 이제 정리하기와 느낀점은 Claude가 씁니다.";
+  } catch (e) {
+    $("sClaudeStatus").textContent = `확인 실패: ${e.message || e}`;
+  } finally {
+    setBusy($("sClaudeCheck"), false);
+  }
 }
 
 async function checkKey() {
@@ -632,7 +799,7 @@ async function checkKey() {
     G.settings.fast = pick.fast;
     fillSelect($("sSmart"), names, pick.smart);
     fillSelect($("sFast"), names, pick.fast);
-    $("sStatus").textContent = `키 확인 완료. 정리는 ${pick.smart}, 받아쓰기는 ${pick.fast}로 정했습니다.`;
+    $("sStatus").textContent = `키 확인 완료. 받아쓰기는 ${pick.fast}, 예비 정리는 ${pick.smart}로 정했습니다.`;
     T.kick();
   } catch (e) {
     $("sStatus").textContent = `확인 실패: ${e.message || e}`;
@@ -643,7 +810,7 @@ async function checkKey() {
 
 async function backup() {
   const notes = await db.allNotes();
-  const data = { app: "sermon-notes", version: 1, exportedAt: new Date().toISOString(), notes };
+  const data = { app: "sermon-notes", version: 1, exportedAt: new Date().toISOString(), kinds: K.allKinds(), notes };
   download(`설교노트 백업 ${today()}.json`, JSON.stringify(data, null, 1), "application/json");
 }
 
@@ -652,12 +819,19 @@ async function restore(file) {
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== "sermon-notes" || !Array.isArray(data.notes)) throw new Error("설교 노트 백업 파일이 아닙니다.");
-    const notes = data.notes.map((n) => ({
+    // 휴대폰에 있는 노트가 더 최신이면 그대로 둡니다.
+    const mine = new Map((await db.allNotes()).map((n) => [n.id, n.updatedAt || 0]));
+    const fresh = data.notes.filter((n) => !mine.has(n.id) || (n.updatedAt || 0) > mine.get(n.id));
+    const kept = data.notes.length - fresh.length;
+    const kindMap = K.mergeKinds(data.kinds);
+    const notes = fresh.map((n) => ({
       ...n,
+      kind: kindMap.get(n.kind) || n.kind,
       segments: (n.segments || []).map((s) => (s.status === "done" ? s : { ...s, status: "done", note: "" })),
     }));
     await db.importNotes(notes);
-    toast(`노트 ${notes.length}개를 불러왔습니다.`);
+    toast(`노트 ${notes.length}개를 불러왔습니다.${kept ? ` ${kept}개는 휴대폰에 있는 내용이 같거나 더 최신이라 그대로 두었습니다.` : ""}`, 6000);
+    renderKindEditor();
     if (!$("listView").hidden) renderList();
   } catch (e) {
     toast(`불러오지 못했습니다. ${e.message || e}`, 6000);
@@ -687,8 +861,13 @@ function bindField(id, key, after) {
 }
 
 function init() {
-  $("newSermon").onclick = () => newNote("sermon");
-  $("newStudy").onclick = () => newNote("study");
+  $("newOther").onclick = openPicker;
+  $("pickNewBtn").onclick = pickNewKind;
+  onEnter($("pickNew"), pickNewKind);
+  $("pickClose").onclick = () => $("kindPicker").close();
+  $("kindPicker").addEventListener("close", () => document.body.append($("toast")));
+  $("sKindAdd").onclick = addKindInSettings;
+  onEnter($("sKindNew"), addKindInSettings);
   $("search").oninput = () => renderList();
   $("openSettings").onclick = openSettings;
   $("keyNoticeBtn").onclick = openSettings;
@@ -726,7 +905,7 @@ function init() {
   });
   $("orgEdit").onclick = () => (orgEditing ? leaveOrgEdit() : enterOrgEdit());
   $("orgText").addEventListener("input", () => {
-    if (note) { note.organized = $("orgText").value; saveSoon(); }
+    if (note) { note.organized = $("orgText").value; note.organizedEdited = true; saveSoon(); }
   });
   $("retryAll").onclick = () => note && T.retryErrors(note.id);
 
@@ -734,6 +913,7 @@ function init() {
   $("tidyBtn").onclick = doTidy;
   $("reflectBtn").onclick = doReflect;
 
+  $("sClaudeCheck").onclick = checkClaudeKey;
   $("sCheck").onclick = checkKey;
   $("sSmart").onchange = () => { G.settings.smart = $("sSmart").value; };
   $("sFast").onchange = () => { G.settings.fast = $("sFast").value; };
@@ -742,10 +922,19 @@ function init() {
   $("restoreFile").onchange = (e) => { restore(e.target.files[0]); e.target.value = ""; };
   $("sCleanAudio").onclick = cleanAudio;
   $("settings").addEventListener("close", () => {
+    document.body.append($("toast"));
+    C.settings.key = $("sClaudeKey").value;
     const k = $("sKey").value.trim();
     if (k !== G.settings.key) G.settings.key = k;
     if (G.settings.key !== keyAtOpen) T.kick();
-    $("keyNotice").hidden = !!G.settings.key;
+    $("keyNotice").hidden = O.hasKey();
+    if (!$("listView").hidden) {
+      renderNewButtons();
+      renderList();
+    } else if (note) {
+      fillKindSelect(note);
+      renderMeta();
+    }
   });
 
   T.onChange((noteId) => {

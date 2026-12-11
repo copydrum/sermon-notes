@@ -22,6 +22,7 @@ export class Recorder {
     this.startedAt = 0;
     this.lock = null;
     this.rotating = false;
+    this.starting = false;
     this._onVis = () => {
       if (document.visibilityState === "visible" && this.active && (!this.lock || this.lock.released)) this._wake();
     };
@@ -36,7 +37,21 @@ export class Recorder {
   }
 
   async start(noteId) {
-    if (this.active) return;
+    if (this.active || this.starting) return;
+    this.starting = true;
+    try {
+      await this._open(noteId);
+    } catch (e) {
+      this.stream?.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+      this.cur = null;
+      throw e;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  async _open(noteId) {
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       throw new Error("이 브라우저에서는 녹음을 할 수 없습니다. 크롬으로 열어 주세요.");
     }
