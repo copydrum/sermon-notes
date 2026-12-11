@@ -11,6 +11,7 @@ const FILES = [
   "organize.js",
   "kinds.js",
   "backup.js",
+  "prep.js",
   "recorder.js",
   "transcriber.js",
   "md.js",

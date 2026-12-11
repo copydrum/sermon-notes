@@ -33,6 +33,7 @@
     <div class="new-row">
       <span id="newQuick" class="new-quick"></span>
       <button id="newOther" class="secondary big">+ 다른 예배 · 모임</button>
+      <button id="newPrep" class="secondary big">예습 자료 불러오기</button>
     </div>
     <ul id="noteList" class="note-list"></ul>
     <p id="emptyList" class="empty" hidden>아직 노트가 없습니다.<br>위의 버튼으로 새 노트를 만들어 보세요.</p>
@@ -50,6 +51,7 @@
       <button data-act="copy">전체 복사</button>
       <button data-act="download">텍스트 파일로 저장</button>
       <button data-act="import">녹음 파일 불러오기</button>
+      <button data-act="prep">예습 자료 불러오기</button>
       <button data-act="delete" class="danger">노트 삭제</button>
     </div>
     <input id="importFile" type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.flac,.webm" hidden>
@@ -73,6 +75,7 @@
     </div>
 
     <nav class="tabs" role="tablist">
+      <button class="tab" data-tab="prep" role="tab">예습</button>
       <button class="tab" data-tab="memo" role="tab">내 메모</button>
       <button class="tab" data-tab="transcript" role="tab">받아쓰기 <span id="trBadge" class="badge" hidden></span></button>
       <button class="tab" data-tab="organized" role="tab">정리본</button>
@@ -80,6 +83,12 @@
     </nav>
 
     <main class="panels">
+      <div class="panel" data-panel="prep">
+        <div id="prepView" class="md"></div>
+        <p id="prepEmpty" class="empty">PC에서 만든 예습 자료(.txt)를 넣어 두고<br>설교나 공부 시간에 볼 수 있습니다.</p>
+        <button id="prepLoad" class="secondary">파일 불러오기</button>
+      </div>
+
       <div class="panel" data-panel="memo">
         <textarea id="memo" class="memo" placeholder="들리는 대로 두서없이 적으세요.&#10;오타가 있어도 괜찮습니다. 정리하기를 누르면 AI가 고쳐서 정리합니다."></textarea>
       </div>
@@ -116,6 +125,8 @@
       <button id="reflectBtn" class="primary alt">느낀점 쓰기</button>
     </footer>
   </section>
+
+  <input id="prepFile" type="file" accept=".txt,.md,text/plain,text/markdown,application/octet-stream" hidden>
 
   <!-- 종류 고르기 -->
   <dialog id="kindPicker">
@@ -205,8 +216,8 @@
 
   <!-- 앱 시작. 파일마다 버전을 붙여 옛 파일과 새 파일이 섞이지 않게 합니다. V 는 deploy.ps1 이 올릴 때마다 바꿉니다. -->
   <script>
-    const V = "20261211-2";
-    const MODULES = ["app", "backup", "claude", "db", "gemini", "kinds", "md", "organize", "recorder", "transcriber"];
+    const V = "20261211-3";
+    const MODULES = ["app", "backup", "claude", "db", "gemini", "kinds", "md", "organize", "prep", "recorder", "transcriber"];
     window.APP_VERSION = V;
     {
       const add = (type, set) => {

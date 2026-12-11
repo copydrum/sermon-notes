@@ -72,9 +72,9 @@ function encode(value) {
   return btoa(s);
 }
 
-function decode(b64) {
+function decodeText(b64) {
   const s = atob(b64.replace(/\s/g, ""));
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(s, (c) => c.charCodeAt(0))));
+  return new TextDecoder().decode(Uint8Array.from(s, (c) => c.charCodeAt(0)));
 }
 
 // 저장소 안의 파일 목록 (경로 → sha). 아직 빈 저장소면 빈 목록입니다.
@@ -88,8 +88,12 @@ async function listFiles() {
   }
 }
 
+async function readText(sha) {
+  return decodeText((await api(`${repoPath()}/git/blobs/${sha}`)).content);
+}
+
 async function readFile(sha) {
-  return decode((await api(`${repoPath()}/git/blobs/${sha}`)).content);
+  return JSON.parse(await readText(sha));
 }
 
 async function shaOf(path) {
@@ -122,7 +126,7 @@ async function removeFile(path) {
 const notePath = (id) => `notes/${encodeURIComponent(id)}.json`;
 
 function worthSaving(n) {
-  return !!(n.title || n.passage || n.memo || n.organized || n.reflection || n.hint || n.segments?.some((s) => s.text));
+  return !!(n.title || n.passage || n.memo || n.organized || n.reflection || n.hint || n.prep || n.segments?.some((s) => s.text));
 }
 
 async function pendingNotes() {
@@ -252,7 +256,55 @@ export async function connect(token, onProgress) {
   const result = await pull(onProgress);
   await sync();
   if (state.error) throw new BackupError(state.error);
+  checkInbox(true);
   return result;
+}
+
+// ---- PC 에서 보낸 예습 자료 ----
+// PC 가 저장소의 inbox 폴더에 넣어 둔 글 파일을 받습니다. 받은 노트가 백업된 다음에 그 파일을 치웁니다.
+const INBOX_EVERY_MS = 30 * 1000;
+let inboxFn = null;
+let inboxAt = 0;
+let inboxRunning = null;
+
+export function onInbox(fn) { inboxFn = fn; }
+
+export function checkInbox(now = false) {
+  if (!state.on || state.stopped || !inboxFn) return Promise.resolve();
+  if (!now && Date.now() - inboxAt < INBOX_EVERY_MS) return Promise.resolve();
+  inboxRunning ??= receive().finally(() => { inboxRunning = null; });
+  return inboxRunning;
+}
+
+async function receive() {
+  inboxAt = Date.now();
+  try {
+    const files = [...await listFiles()].filter(([p]) => /^inbox\/[^/]+\.(txt|md)$/i.test(p));
+    if (!files.length) return;
+    const got = read("gh.inbox", {}); // 이미 받은 파일 (경로 → sha)
+    for (const [path, sha] of files) {
+      if (got[path] === sha) continue;
+      await inboxFn(await readText(sha), path.slice("inbox/".length));
+      got[path] = sha;
+      write("gh.inbox", got);
+    }
+    await running;
+    await sync();
+    if (state.error) return; // 다음에 열 때 치웁니다.
+    for (const [path, sha] of files) {
+      const url = path.split("/").map(encodeURIComponent).join("/");
+      await api(`${repoPath()}/contents/${url}`, { method: "DELETE", body: { message: "예습 자료 받음", sha } });
+      delete got[path];
+      write("gh.inbox", got);
+    }
+  } catch (e) {
+    // 인터넷이 없을 때 등은 조용히 넘기고 다음에 열 때 다시 확인합니다.
+    if (e.stop) {
+      state.error = e.message;
+      state.stopped = true;
+      emit();
+    }
+  }
 }
 
 export function start() {
@@ -262,9 +314,11 @@ export function start() {
     write("gh.deleted", [...new Set([...read("gh.deleted", []), id])]);
     schedule();
   });
-  window.addEventListener("online", () => sync());
+  window.addEventListener("online", () => { sync(); checkInbox(); });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") pendingCount().then((c) => c && sync());
+    else checkInbox();
   });
   sync();
+  checkInbox();
 }

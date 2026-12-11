@@ -5,6 +5,7 @@ import * as G from "./gemini.js";
 import * as K from "./kinds.js";
 import { mdToHtml, mdToText } from "./md.js";
 import * as O from "./organize.js";
+import { parsePrep, readPrep } from "./prep.js";
 import { Recorder } from "./recorder.js";
 import * as T from "./transcriber.js";
 
@@ -209,7 +210,7 @@ function fillKindSelect(n) {
 async function renderList() {
   const q = $("search").value.trim().toLowerCase();
   const notes = (await db.allNotes())
-    .filter((n) => !q || [K.kindName(n), n.title, n.passage, n.preacher, n.memo, n.organized, n.reflection, T.transcriptOf(n)]
+    .filter((n) => !q || [K.kindName(n), n.title, n.passage, n.preacher, n.memo, n.organized, n.reflection, n.prep, T.transcriptOf(n)]
       .some((v) => (v || "").toLowerCase().includes(q)))
     .sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.createdAt - a.createdAt);
   const ul = $("noteList");
@@ -236,7 +237,7 @@ async function renderList() {
     const sub = document.createElement("div");
     sub.className = "n-sub";
     const bits = [n.passage, n.preacher].filter(Boolean);
-    const state = n.reflection ? "느낀점 완료" : n.organized ? "정리됨" : "";
+    const state = n.reflection ? "느낀점 완료" : n.organized ? "정리됨" : n.prep ? "예습 자료" : "";
     if (state) bits.push(state);
     sub.textContent = bits.join(" · ");
     li.append(top, title, sub);
@@ -252,8 +253,8 @@ function renderRecBanner() {
   if (recorder.active) b.querySelector(".rec-text").textContent = `녹음 중 ${mmss(recorder.elapsed)}`;
 }
 
-async function newNote(kind) {
-  const n = {
+function blankNote(kind) {
+  return {
     id: db.newId(),
     createdAt: Date.now(),
     date: today(),
@@ -268,7 +269,12 @@ async function newNote(kind) {
     hint: "",
     reflection: "",
     reflectionAt: 0,
+    prep: "",
   };
+}
+
+async function newNote(kind) {
+  const n = blankNote(kind);
   await db.saveNote(n);
   location.hash = `#/note/${encodeURIComponent(n.id)}`;
 }
@@ -298,10 +304,12 @@ async function openNote(id) {
   segNodes.clear();
   renderMeta();
   renderSegments();
+  renderPrep();
   renderOrganized();
   renderReflectionTime();
   renderRecBar();
-  showTab(n.memo || !n.segments.length ? "memo" : "transcript");
+  if (n.prep && !n.memo && !n.segments.length) showTab("prep");
+  else showTab(n.memo || !n.segments.length ? "memo" : "transcript");
   window.scrollTo(0, 0);
 }
 
@@ -316,6 +324,77 @@ function showTab(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === name));
   if (name === "transcript") fitAll();
+}
+
+// ---------- 예습 자료 ----------
+function renderPrep() {
+  const has = !!note.prep?.trim();
+  $("prepView").innerHTML = has ? mdToHtml(note.prep) : "";
+  $("prepEmpty").hidden = has;
+  $("prepLoad").textContent = has ? "다른 파일로 바꾸기" : "파일 불러오기";
+}
+
+let prepTarget = null; // 자료를 넣을 노트. null 이면 새 노트를 만듭니다.
+function pickPrep(target) {
+  prepTarget = target;
+  $("prepFile").click();
+}
+
+// 파일에 적힌 종류가 목록에 없으면 성경공부 쪽에서 고릅니다.
+function prepKind(name) {
+  const list = K.allKinds();
+  return (list.find((k) => k.name === name) || list.find((k) => /금요.*공부/.test(k.name))
+    || list.find((k) => /공부/.test(k.name)) || list[0]).id;
+}
+
+// 예습 자료를 노트에 넣습니다. 노트가 없으면 새로 만들고, 이미 적은 제목·본문·메모는 건드리지 않습니다.
+async function storePrep(p, target) {
+  const n = target || blankNote(prepKind(p.kind));
+  n.prep = p.body;
+  n.title ||= p.title;
+  n.passage ||= p.passage;
+  if (!target && p.date) n.date = p.date;
+  await db.saveNote(n);
+  return n;
+}
+
+// PC 에서 보낸 자료. 같은 제목의 노트가 있으면 그 노트의 예습 자료를 새것으로 바꿉니다.
+async function receivePrep(text, fileName) {
+  const p = parsePrep(text, fileName);
+  if (!p.body) return;
+  const same = (await db.allNotes()).filter((n) => n.title === p.title);
+  const found = same.find((n) => n.prep) || same[0];
+  if (found?.prep === p.body) return;
+  const n = await storePrep(p, found && await db.getNote(found.id));
+  if (note?.id === n.id) renderPrep();
+  if (!$("listView").hidden) renderList();
+  toast(`PC에서 보낸 예습 자료를 받았습니다. ${p.title}`, 6000);
+}
+
+async function importPrep(file) {
+  if (!file) return;
+  let target = prepTarget;
+  prepTarget = null;
+  try {
+    const p = await readPrep(file);
+    if (!target) {
+      const same = (await db.allNotes()).find((n) => n.prep && n.title === p.title);
+      if (same && confirm(`'${p.title}' 노트가 이미 있습니다. 그 노트의 예습 자료를 새 파일로 바꿀까요?\n취소를 누르면 새 노트를 만듭니다.`)) {
+        target = await db.getNote(same.id);
+      }
+    } else if (target.prep?.trim() && !confirm("지금 있는 예습 자료를 새 파일로 바꿀까요? 메모와 정리본은 그대로 남습니다.")) {
+      return;
+    }
+    const n = await storePrep(p, target);
+    if (note === n) {
+      openNote(n.id).then(() => showTab("prep"));
+    } else {
+      location.hash = `#/note/${encodeURIComponent(n.id)}`;
+    }
+    toast("예습 자료를 저장했습니다. 인터넷이 없어도 볼 수 있습니다.");
+  } catch (e) {
+    toast(`불러오지 못했습니다. ${e.message || e}`, 7000);
+  }
 }
 
 // ---------- 받아쓰기 ----------
@@ -666,6 +745,8 @@ async function menuAction(act) {
     download(`${note.date} ${note.title || K.kindName(note)}.txt`, fullText(note));
   } else if (act === "import") {
     $("importFile").click();
+  } else if (act === "prep") {
+    pickPrep(note);
   } else if (act === "delete") {
     if (!confirm("이 노트를 지울까요? 되돌릴 수 없습니다.")) return;
     if (recNoteId === note.id) await recorder.stop();
@@ -917,6 +998,9 @@ function bindField(id, key, after) {
 
 function init() {
   $("newOther").onclick = openPicker;
+  $("newPrep").onclick = () => pickPrep(null);
+  $("prepLoad").onclick = () => pickPrep(note);
+  $("prepFile").onchange = (e) => { importPrep(e.target.files[0]); e.target.value = ""; };
   $("pickNewBtn").onclick = pickNewKind;
   onEnter($("pickNew"), pickNewKind);
   $("pickClose").onclick = () => $("kindPicker").close();
@@ -1021,6 +1105,7 @@ function init() {
 
   route();
   T.recover();
+  B.onInbox(receivePrep);
   B.start();
   window.appReady = true;
   sessionStorage.removeItem("retried");
