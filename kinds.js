@@ -68,8 +68,13 @@ export function removeKind(id) {
 // 백업에 있던 종류를 합칩니다. 돌려주는 표로 노트의 종류를 이 휴대폰 것에 맞춥니다.
 export function mergeKinds(incoming) {
   const map = new Map();
-  for (const k of Array.isArray(incoming) ? incoming : []) {
-    if (!k?.id || typeof k.name !== "string" || !k.name.trim()) continue;
+  const valid = (Array.isArray(incoming) ? incoming : []).filter((k) => k?.id && typeof k.name === "string" && k.name.trim());
+  // 종류를 아직 손대지 않은 새 휴대폰이면 백업의 이름과 순서를 그대로 씁니다.
+  if (valid.length && !localStorage.getItem(KEY)) {
+    save(valid.map(({ id, name }) => ({ id, name })));
+    return map;
+  }
+  for (const k of valid) {
     if (allKinds().some((x) => x.id === k.id)) continue;
     map.set(k.id, addKind(k.name, k.id).id);
   }

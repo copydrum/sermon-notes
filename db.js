@@ -60,17 +60,25 @@ export async function allNotes() {
   return rows.map((n) => cache.get(n.id) || n);
 }
 
+// 저장하거나 지울 때 알림을 받습니다 (자동 백업에서 사용).
+const saveFns = new Set();
+const deleteFns = new Set();
+export function onSave(fn) { saveFns.add(fn); }
+export function onDelete(fn) { deleteFns.add(fn); }
+
 export async function saveNote(note) {
   if (deleted.has(note.id)) return;
   note.updatedAt = Date.now();
   cache.set(note.id, note);
   await wrap((await store("notes", "readwrite")).put(note));
+  for (const fn of saveFns) fn(note.id);
 }
 
 export async function deleteNote(id) {
   deleted.add(id);
   cache.delete(id);
   await wrap((await store("notes", "readwrite")).delete(id));
+  for (const fn of deleteFns) fn(id);
   for (const c of await chunksOf(id)) await deleteChunk(c.id);
 }
 

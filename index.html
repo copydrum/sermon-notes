@@ -9,7 +9,6 @@
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="style.css">
-  <script type="module" src="app.js"></script>
 </head>
 <body>
   <!-- 목록 화면 -->
@@ -24,6 +23,9 @@
     </div>
     <div id="keyNotice" class="notice" hidden>
       AI 기능을 쓰려면 먼저 <button class="link-btn" id="keyNoticeBtn">설정</button>에서 API 키를 넣어 주세요.
+    </div>
+    <div id="backupNotice" class="notice" hidden>
+      <span id="backupNoticeText"></span> <button class="link-btn" id="backupNoticeBtn">설정 열기</button>
     </div>
     <div class="list-tools">
       <input id="search" type="search" placeholder="제목, 본문, 내용, 종류 검색">
@@ -170,12 +172,27 @@
         <input id="sKindNew" type="text" maxlength="20" placeholder="새 종류 이름" aria-label="새 종류 이름">
         <button type="button" id="sKindAdd" class="secondary">추가</button>
       </div>
+      <h3 id="sBackupHead">자동 백업</h3>
+      <p class="sub">노트 글을 내 GitHub 비공개 저장소에 저장합니다. 크롬을 지우거나 휴대폰을 바꿔도 다시 불러올 수 있습니다. 녹음은 저장하지 않습니다.</p>
+      <details id="ghHelp" class="help">
+        <summary>처음 연결하는 방법</summary>
+        <ol>
+          <li><a href="https://github.com/new?name=sermon-notes-backup&amp;visibility=private" target="_blank" rel="noopener">저장소 만들기</a>를 열어 이름이 <b>sermon-notes-backup</b>, 공개 범위가 <b>Private</b>인지 보고 만듭니다.</li>
+          <li><a href="https://github.com/settings/personal-access-tokens/new?name=sermon-notes&amp;expires_in=none&amp;contents=write" target="_blank" rel="noopener">백업 키 만들기</a>를 엽니다. Expiration은 <b>No expiration</b>, Repository access는 <b>Only select repositories</b>에서 sermon-notes-backup만 고르고, Permissions의 <b>Contents</b>를 <b>Read and write</b>로 합니다.</li>
+          <li>만들어진 키를 복사해 아래에 붙여 넣고 연결합니다.</li>
+        </ol>
+      </details>
+      <label>백업 키
+        <input id="sGhToken" type="password" autocomplete="off" placeholder="github_pat_로 시작하는 키">
+      </label>
+      <button type="button" id="sGhConnect" class="secondary">연결하고 백업하기</button>
+      <p id="sGhStatus" class="sub" role="status"></p>
       <h3>보관</h3>
       <div class="row-btns">
-        <button type="button" id="sBackup" class="secondary">노트 백업 저장</button>
-        <button type="button" id="sRestore" class="secondary">백업 불러오기</button>
+        <button type="button" id="sBackup" class="secondary">파일로 저장</button>
+        <button type="button" id="sRestore" class="secondary">파일 불러오기</button>
       </div>
-      <input id="restoreFile" type="file" accept="application/json,.json" hidden>
+      <input id="restoreFile" type="file" accept=".json,application/json,text/plain,application/octet-stream" hidden>
       <button type="button" id="sCleanAudio" class="secondary">받아쓰기 끝난 녹음 지우기</button>
       <p id="sStorage" class="sub"></p>
       <div class="row-btns end">
@@ -185,5 +202,48 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
+
+  <!-- 앱 시작. 파일마다 버전을 붙여 옛 파일과 새 파일이 섞이지 않게 합니다. V 는 deploy.ps1 이 올릴 때마다 바꿉니다. -->
+  <script>
+    const V = "20261211-2";
+    const MODULES = ["app", "backup", "claude", "db", "gemini", "kinds", "md", "organize", "recorder", "transcriber"];
+    window.APP_VERSION = V;
+    {
+      const add = (type, set) => {
+        const s = document.createElement("script");
+        s.type = type;
+        s.async = false;
+        set(s);
+        document.body.append(s);
+      };
+      const imports = Object.fromEntries(MODULES.map((m) => [`./${m}.js`, `./${m}.js?v=${V}`]));
+      add("importmap", (s) => { s.textContent = JSON.stringify({ imports }); });
+      add("module", (s) => { s.src = `./app.js?v=${V}`; });
+
+      // 그래도 앱이 시작되지 않으면 파일을 새로 받아 한 번 다시 열고, 그래도 안 되면 안내를 보여 줍니다.
+      const refresh = async () => {
+        const files = ["./", "style.css", ...MODULES.map((m) => `${m}.js?v=${V}`)];
+        await Promise.allSettled(files.map((f) => fetch(f, { cache: "reload" })));
+        location.reload();
+      };
+      window.addEventListener("load", () => setTimeout(() => {
+        if (window.appReady) return;
+        if (!sessionStorage.getItem("retried")) {
+          sessionStorage.setItem("retried", "1");
+          refresh();
+          return;
+        }
+        const box = document.createElement("div");
+        box.className = "notice";
+        box.textContent = "앱을 여는 중에 문제가 생겼습니다. 노트는 그대로 있으니 크롬이나 앱을 지우지 마세요. ";
+        const btn = document.createElement("button");
+        btn.className = "primary";
+        btn.textContent = "다시 열기";
+        btn.onclick = refresh;
+        box.append(btn);
+        document.body.prepend(box);
+      }, 1500));
+    }
+  </script>
 </body>
 </html>

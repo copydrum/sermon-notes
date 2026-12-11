@@ -1,3 +1,4 @@
+import * as B from "./backup.js";
 import * as C from "./claude.js";
 import * as db from "./db.js";
 import * as G from "./gemini.js";
@@ -88,6 +89,7 @@ async function showList() {
   $("noteMenu").hidden = true;
   $("keyNotice").hidden = O.hasKey();
   renderRecBanner();
+  renderBackupNotice();
   renderNewButtons();
   await renderList();
 }
@@ -759,6 +761,9 @@ function openSettings() {
   renderUsage();
   renderKindEditor();
   $("sKindNew").value = "";
+  $("sGhToken").value = B.settings.token;
+  $("ghHelp").open = !B.state.on;
+  renderBackupStatus();
   renderStorage();
   $("settings").showModal();
 }
@@ -814,23 +819,73 @@ async function backup() {
   download(`설교노트 백업 ${today()}.json`, JSON.stringify(data, null, 1), "application/json");
 }
 
+function mergedText({ added, kept }) {
+  return `노트 ${added}개를 불러왔습니다.${kept ? ` ${kept}개는 휴대폰에 있는 내용이 같거나 더 최신이라 그대로 두었습니다.` : ""}`;
+}
+
+// 첫 화면 안내: 백업이 꺼져 있거나 멈췄을 때만 보여 줍니다.
+async function renderBackupNotice() {
+  let msg = "";
+  if (B.state.on) {
+    if (B.state.stopped) msg = `자동 백업이 멈췄습니다. ${B.state.error}`;
+  } else if (await B.hasNotes()) {
+    msg = "노트가 이 휴대폰에만 있습니다. 자동 백업을 켜면 크롬을 지워도 남습니다.";
+  }
+  $("backupNoticeText").textContent = msg;
+  $("backupNotice").hidden = !msg;
+}
+
+async function renderBackupStatus() {
+  if (connecting) return;
+  const el = $("sGhStatus");
+  if (!B.state.on) {
+    el.textContent = "자동 백업이 꺼져 있습니다.";
+    return;
+  }
+  const left = await B.pendingCount();
+  const bits = [];
+  if (B.state.busy) bits.push("백업하는 중…");
+  else if (B.state.error) bits.push(B.state.error);
+  else bits.push("자동 백업 켜짐.");
+  if (B.state.lastAt) bits.push(`마지막 백업 ${new Date(B.state.lastAt).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" })}.`);
+  if (left) bits.push(`아직 백업하지 못한 노트 ${left}개.`);
+  el.textContent = bits.join(" ");
+}
+
+let connecting = false;
+async function connectBackup() {
+  const token = $("sGhToken").value.trim();
+  if (connecting) return;
+  if (!token) {
+    $("sGhStatus").textContent = "백업 키를 넣어 주세요.";
+    return;
+  }
+  connecting = true;
+  setBusy($("sGhConnect"), true);
+  $("sGhStatus").textContent = "연결하는 중…";
+  let msg;
+  try {
+    const r = await B.connect(token, (i, n) => { $("sGhStatus").textContent = `백업에서 불러오는 중 ${i}/${n}`; });
+    msg = `연결했습니다. ${r.added ? `${mergedText(r)} ` : ""}앞으로 노트를 쓰면 자동으로 백업됩니다.`;
+    toast(msg, 6000);
+    renderKindEditor();
+    if (!$("listView").hidden) renderList();
+  } catch (e) {
+    msg = `연결하지 못했습니다. ${e.message || e}`;
+  } finally {
+    connecting = false;
+    setBusy($("sGhConnect"), false);
+    $("sGhStatus").textContent = msg;
+    renderBackupNotice();
+  }
+}
+
 async function restore(file) {
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== "sermon-notes" || !Array.isArray(data.notes)) throw new Error("설교 노트 백업 파일이 아닙니다.");
-    // 휴대폰에 있는 노트가 더 최신이면 그대로 둡니다.
-    const mine = new Map((await db.allNotes()).map((n) => [n.id, n.updatedAt || 0]));
-    const fresh = data.notes.filter((n) => !mine.has(n.id) || (n.updatedAt || 0) > mine.get(n.id));
-    const kept = data.notes.length - fresh.length;
-    const kindMap = K.mergeKinds(data.kinds);
-    const notes = fresh.map((n) => ({
-      ...n,
-      kind: kindMap.get(n.kind) || n.kind,
-      segments: (n.segments || []).map((s) => (s.status === "done" ? s : { ...s, status: "done", note: "" })),
-    }));
-    await db.importNotes(notes);
-    toast(`노트 ${notes.length}개를 불러왔습니다.${kept ? ` ${kept}개는 휴대폰에 있는 내용이 같거나 더 최신이라 그대로 두었습니다.` : ""}`, 6000);
+    toast(mergedText(await B.mergeIn(data)), 6000);
     renderKindEditor();
     if (!$("listView").hidden) renderList();
   } catch (e) {
@@ -917,6 +972,16 @@ function init() {
   $("sCheck").onclick = checkKey;
   $("sSmart").onchange = () => { G.settings.smart = $("sSmart").value; };
   $("sFast").onchange = () => { G.settings.fast = $("sFast").value; };
+  $("sGhConnect").onclick = connectBackup;
+  onEnter($("sGhToken"), connectBackup);
+  $("backupNoticeBtn").onclick = () => {
+    openSettings();
+    $("sBackupHead").scrollIntoView();
+  };
+  B.onChange(() => {
+    if ($("settings").open) renderBackupStatus();
+    if (!$("listView").hidden) renderBackupNotice();
+  });
   $("sBackup").onclick = backup;
   $("sRestore").onclick = () => $("restoreFile").click();
   $("restoreFile").onchange = (e) => { restore(e.target.files[0]); e.target.value = ""; };
@@ -924,6 +989,9 @@ function init() {
   $("settings").addEventListener("close", () => {
     document.body.append($("toast"));
     C.settings.key = $("sClaudeKey").value;
+    const gh = $("sGhToken").value.trim();
+    if (gh && gh !== B.settings.token) connectBackup(); // 붙여 넣기만 하고 닫아도 연결합니다.
+    else B.sync();
     const k = $("sKey").value.trim();
     if (k !== G.settings.key) G.settings.key = k;
     if (G.settings.key !== keyAtOpen) T.kick();
@@ -948,11 +1016,14 @@ function init() {
     if (recorder.active) { e.preventDefault(); e.returnValue = ""; }
   });
 
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register(`sw.js?v=${window.APP_VERSION}`).catch(() => {});
   navigator.storage?.persist?.().catch(() => {});
 
   route();
   T.recover();
+  B.start();
+  window.appReady = true;
+  sessionStorage.removeItem("retried");
 }
 
 init();

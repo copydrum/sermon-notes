@@ -325,6 +325,9 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
   font-weight: 400;
 }
 .settings .sub { margin: 0; }
+.help summary { padding: 8px 0; font-weight: 600; cursor: pointer; }
+.help ol { margin: 0; padding-left: 20px; line-height: 1.6; font-size: .92rem; }
+.help li { margin-bottom: 8px; }
 .usage { margin: 0; padding-left: 18px; color: var(--sub); font-size: .9rem; }
 .row-btns { display: flex; gap: 8px; }
 .row-btns > * { flex: 1; }

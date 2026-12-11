@@ -1,4 +1,5 @@
-const CACHE = "sermon-notes-v2";
+// 버전은 등록 주소(sw.js?v=...)에서 받습니다.
+const CACHE = `sermon-notes-${new URL(self.location.href).searchParams.get("v") || "0"}`;
 const FILES = [
   "./",
   "index.html",
@@ -9,6 +10,7 @@ const FILES = [
   "claude.js",
   "organize.js",
   "kinds.js",
+  "backup.js",
   "recorder.js",
   "transcriber.js",
   "md.js",
@@ -19,7 +21,7 @@ const FILES = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (e) => {
@@ -35,7 +37,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: "no-cache" }) // 브라우저에 남은 옛 파일을 그냥 쓰지 않고 서버에 확인합니다.
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
